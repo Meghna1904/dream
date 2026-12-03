@@ -7,7 +7,7 @@ import { Archive, Connections } from "./views";
 import { AudioNote, Recorder } from "./recorder";
 import { IndexRow, ScreenTitle } from "./primitives";
 import { IMAGE_LIMIT, type JournalImage } from "./entry-data";
-import { addDraftImages, ImageEditor, removeDraftImage } from "./journal-images";
+import { addDraftImages, ImageEditor, pastedImages, readClipboardImages, removeDraftImage } from "./journal-images";
 import { getStored, useJournalStorage, writeStored } from "./journal-storage";
 import { BookReader } from "./book-reader";
 import { DreamOutline } from "./dream-outline";
@@ -178,6 +178,19 @@ export default function Journal() {
     }
   }
 
+  async function pasteFromClipboard() {
+    const entryId = activeDraft.current?.id;
+    setImageError("");
+    try {
+      const files = await readClipboardImages();
+      if (activeDraft.current?.id !== entryId) return;
+      if (files.length) await selectImages(files);
+      else setImageError("Copy an image first, then paste it here.");
+    } catch {
+      if (activeDraft.current?.id === entryId) setImageError("Paste the image directly into the editor, or choose a file.");
+    }
+  }
+
   function changeImages(images: JournalImage[]) {
     const draft = activeDraft.current;
     if (!draft) return;
@@ -283,13 +296,20 @@ export default function Journal() {
       </div>
       {section === "Record" && draft && <section className="editor-shell">
         <button className="text-button" onClick={() => navigate("Record")}><Icon name="left"/> Back to capture</button>
-        <form className="paper editor" onSubmit={saveDraft}>
+        <form className="paper editor" onSubmit={saveDraft} onPaste={event => {
+          const files = pastedImages(event.clipboardData);
+          if (!files.length) return;
+          if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+          void selectImages(files);
+        }}>
           <h1 tabIndex={-1}>{draft.fragment ? "A dream fragment" : "Write your dream"}</h1>
           <label>Title <span>(optional)</span><input maxLength={200} disabled={saving} value={draft.title} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), title: event.target.value })} placeholder="Untitled dream"/></label>
           <label>Date <span>(optional)</span><input type="date" disabled={saving} value={draft.date} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), date: event.target.value })}/></label>
           <label>The dream<textarea rows={10} disabled={saving} value={draft.body} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), body: event.target.value })} placeholder="What do you remember?"/></label>
           {!!draft.recorded?.length && <div className="audio-notes">{draft.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
-          <ImageEditor entryId={draft.id} images={draft.images ?? []} busy={saving || preparingImages} onSelect={files => void selectImages(files)} onChange={changeImages}/>
+          <ImageEditor entryId={draft.id} images={draft.images ?? []} busy={saving || preparingImages} onSelect={files => void selectImages(files)}
+            onPasteImages={typeof navigator !== "undefined" && typeof navigator.clipboard?.read === "function" ? () => void pasteFromClipboard() : undefined}
+            onChange={changeImages}/>
           {imageError && <p className="image-error" role="alert">{imageError}</p>}
           <DreamOutline details={draft.details} disabled={saving} onChange={details => changeDraft({ ...(activeDraft.current ?? draft), details })}/>
           <label>Themes <span>(comma-separated)</span><input disabled={saving} defaultValue={draft.themes.join(", ")} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), themes: event.target.value.split(",").map(theme => theme.trim()).filter(Boolean) })} placeholder="Water, thresholds, home"/></label>

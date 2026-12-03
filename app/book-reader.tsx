@@ -1,8 +1,9 @@
 "use client";
 
-import { createContext, forwardRef, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, forwardRef, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import HTMLFlipBook from "react-pageflip";
-import { bookPages, type BookPage } from "./book-pages";
+import { BOOK_SIZE, bookPages, type BookPage } from "./book-pages";
+import { bookActions, bookDate, measureBook } from "./book-measure";
 import { EntryImage } from "./journal-images";
 import { JournalProse } from "./journal-prose";
 import { printDate, titleOf, type Entry, type Preferences } from "./model";
@@ -14,6 +15,7 @@ type Orientation = "portrait" | "landscape";
 type FlipState = "user_fold" | "fold_corner" | "flipping" | "read";
 
 type FlipEngine = {
+  getPageCount: () => number;
   getCurrentPageIndex: () => number;
   getOrientation: () => Orientation;
   getState: () => FlipState;
@@ -85,22 +87,26 @@ function Leaf({ index }: { index: number }) {
         <button className="text-button" onClick={() => onImages()}><Icon name="upload" size={16}/> Add images</button>
       </div>}
     </div>}
-    {leaf.kind === "text" && <div className="leaf-scroll" tabIndex={visible ? 0 : undefined} aria-label={titleOf(leaf.entry)}>
-      {leaf.first ? <>
+    {leaf.kind === "text" && <div className="leaf-scroll book-flow" tabIndex={visible ? 0 : undefined} aria-label={titleOf(leaf.entry)}>
+      {leaf.first ? <div className="book-heading">
         <button className={`paper-bookmark ${leaf.entry.favourite ? "marked" : ""}`} aria-label="Bookmark dream" aria-pressed={leaf.entry.favourite} disabled={saving} onClick={() => onBookmark(leaf.entry)}><Icon name="bookmark"/></button>
         {leaf.entry.details?.label && <p className="leaf-continuation">{leaf.entry.details.label}</p>}
-        <p className="hand">{printDate(leaf.entry.date, dateFormat)}{leaf.entry.details?.time ? " · " + leaf.entry.details.time : ""}</p>
+        <p className="hand">{bookDate(leaf.entry)}</p>
         <h2>{titleOf(leaf.entry)}</h2>
-      </> : <p className="leaf-continuation">{titleOf(leaf.entry)}</p>}
-      {leaf.heading && <h3 className="leaf-section-title">{leaf.heading}</h3>}
-      {!!leaf.text.trim() && <JournalProse text={leaf.text}/>}
-      {nearby && leaf.first && !!leaf.entry.recorded?.length && <div className="audio-notes">{leaf.entry.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
-      {leaf.first && !!leaf.entry.themes.length && <p className="entry-motifs">{leaf.entry.themes.join(" / ")}</p>}
-      {leaf.first && <div className="entry-actions">
-        <button className="text-button" onClick={() => onEdit(leaf.entry)}><Icon name="pen" size={16}/> Edit entry</button>
-        <button className="text-button" onClick={() => onImages(leaf.entry)}><Icon name="upload" size={16}/> Add images</button>
-        <button className="text-button" onClick={() => onVoice(leaf.entry)}><Icon name="mic" size={16}/> Add voice note</button>
-      </div>}
+        <div className="book-actions">
+          <button className="text-button" onClick={() => onEdit(leaf.entry)}><span className="book-action-icon"><Icon name="pen" size={16}/></span>{bookActions[0]}</button>
+          <button className="text-button" onClick={() => onImages(leaf.entry)}><span className="book-action-icon"><Icon name="upload" size={16}/></span>{bookActions[1]}</button>
+          <button className="text-button" onClick={() => onVoice(leaf.entry)}><span className="book-action-icon"><Icon name="mic" size={16}/></span>{bookActions[2]}</button>
+        </div>
+      </div> : <p className="book-running-title">{titleOf(leaf.entry)}</p>}
+      {leaf.blocks.map((block, index) => {
+        if (block.kind === "prose") return <JournalProse key={index} block={block}/>;
+        if (block.kind === "audio") return <div className="book-audio" key={block.id}>{nearby && <AudioNote id={block.id}/>}</div>;
+        return <figure className="book-inline-photo" key={block.image.id}>
+          <div className="book-inline-photo-slot">{nearby && <EntryImage entryId={leaf.entry.id} image={block.image} index={block.index} eager/>}</div>
+          {block.image.description && <figcaption className="hand">{block.image.description}</figcaption>}
+        </figure>;
+      })}
     </div>}
     {leaf.kind === "photo" && <>
       <p className="leaf-continuation">{titleOf(leaf.entry)}</p>
@@ -115,17 +121,20 @@ function Leaf({ index }: { index: number }) {
 }
 
 export function BookReader({ active, target, entries, prefs, saving, onPlain, onClose, onWrite, onEdit, onImages, onVoice, onBookmark }: Props) {
-  const book = useMemo(() => bookPages(entries), [entries]);
+  const [measured, setMeasured] = useState<{ entries: Entry[]; book: ReturnType<typeof bookPages> }>();
+  const book = useMemo(() => measured?.entries === entries ? measured.book : bookPages(entries), [entries, measured]);
   const requestedPage = target === "contents" ? 1 : book.starts.get(target ?? "") ?? 0;
   const [page, setPage] = useState(requestedPage);
   const [orientation, setOrientation] = useState<Orientation>("portrait");
   const [moving, setMoving] = useState(false);
   const [activated, setActivated] = useState(false);
   const position = useRef(requestedPage);
-  const previousTarget = useRef<{ active: boolean; page: number } | undefined>(undefined);
+  const previous = useRef<{ active: boolean; target?: string; book: typeof book; plain: boolean } | undefined>(undefined);
+  const pending = useRef<{ index: number; count: number } | undefined>(undefined);
   const flip = useRef<{ pageFlip: () => FlipEngine | undefined }>(null);
   const reader = useRef<HTMLElement>(null);
   const container = useRef<HTMLDivElement>(null);
+  const measuringPage = useRef<HTMLDivElement>(null);
   const reduced = useSyncExternalStore(subscribeMotion, () => matchMedia("(prefers-reduced-motion: reduce)").matches, () => false);
   const plain = reduced || prefs.flat;
   const pageCount = book.pages.length;
@@ -136,7 +145,42 @@ export function BookReader({ active, target, entries, prefs, saving, onPlain, on
     if (active && !plain) setActivated(true);
   }, [active, plain]);
 
+  useLayoutEffect(() => {
+    const surface = container.current;
+    const host = measuringPage.current;
+    const root = reader.current;
+    if (!active || !surface || !host || !root) return;
+    let frame = 0;
+    let lastSize = "";
+    function reflow(force = false) {
+      if (!surface || !host || !root) return;
+      const size = `${root.clientWidth}:${surface.clientWidth}:${surface.clientHeight}`;
+      if (!force && size === lastSize) return;
+      lastSize = size;
+      setMeasured({ entries, book: bookPages(entries, measureBook(host, root, surface)) });
+    }
+    const resize = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => reflow());
+    });
+    function fontLoaded() { reflow(true); }
+    reflow();
+    resize.observe(root);
+    resize.observe(surface);
+    document.fonts.addEventListener("loadingdone", fontLoaded);
+    return () => {
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+      document.fonts.removeEventListener("loadingdone", fontLoaded);
+    };
+  }, [active, entries, plain, prefs.textSize]);
+
   function ready(engine: FlipEngine) {
+    const next = pending.current;
+    if (next && engine.getPageCount() === next.count) {
+      pending.current = undefined;
+      engine.turnToPage(next.index);
+    }
     setOrientation(engine.getOrientation());
     moveTo(engine.getCurrentPageIndex());
   }
@@ -146,24 +190,34 @@ export function BookReader({ active, target, entries, prefs, saving, onPlain, on
     setPage(index);
   }
 
-  useEffect(() => {
-    const sameTarget = previousTarget.current?.active && previousTarget.current.page === requestedPage;
-    previousTarget.current = { active, page: requestedPage };
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { active, target, book, plain };
     if (!active) return;
-    const destination = sameTarget ? position.current : requestedPage;
+    const navigated = !before?.active || before.target !== target;
+    const layoutChanged = before?.book !== book;
+    if (!navigated && !layoutChanged && before?.plain === plain) return;
+    let destination = navigated ? requestedPage : Math.min(position.current, book.total - 1);
+    if (!navigated && layoutChanged && before) {
+      const old = before.book.pages[position.current];
+      const equivalent = book.pages.findIndex(leaf => leaf.key === old?.key);
+      if (equivalent >= 0) destination = equivalent;
+      else if (old && "entry" in old) destination = book.starts.get(old.entry.id) ?? destination;
+    }
     setMoving(false);
     if (plain) {
+      pending.current = undefined;
       moveTo(destination);
     } else {
+      pending.current = { index: destination, count: book.pages.length };
       const engine = flip.current?.pageFlip();
-      if (engine) {
+      if (engine && engine.getPageCount() === book.pages.length) {
         engine.update();
-        engine.turnToPage(destination);
         ready(engine);
-      }
+      } else moveTo(destination);
     }
-    reader.current?.focus({ preventScroll: true });
-  }, [active, plain, requestedPage]);
+    if (navigated) reader.current?.focus({ preventScroll: true });
+  }, [active, book, plain, requestedPage, target]);
 
   // StPageFlip reserves its drag handling for page edges. The reading area keeps native scrolling and selection.
   useEffect(() => {
@@ -224,9 +278,11 @@ export function BookReader({ active, target, entries, prefs, saving, onPlain, on
       </div>
     </div>
     <BookContext.Provider value={{ pages: book.pages, page: shown, spread, prefs, saving, jump, onWrite, onEdit, onImages, onVoice, onBookmark }}>
+      <div className="book-measure book-leaf book-text" ref={measuringPage} aria-hidden="true" inert/>
       <div className="book-surface" ref={container} hidden={plain} data-orientation={orientation} data-moving={moving || undefined}>
         {activated && <HTMLFlipBook ref={flip} className="journal-flip" style={{}} startPage={requestedPage}
-          width={520} height={660} minWidth={344} maxWidth={520} minHeight={320} maxHeight={660} size="stretch"
+          width={BOOK_SIZE.width} height={BOOK_SIZE.height} minWidth={BOOK_SIZE.minWidth} maxWidth={BOOK_SIZE.width}
+          minHeight={BOOK_SIZE.minHeight} maxHeight={BOOK_SIZE.height} size="stretch"
           showCover={false} autoSize={false} drawShadow maxShadowOpacity={.46} flippingTime={650} startZIndex={1}
           usePortrait useMouseEvents showPageCorners disableFlipByClick mobileScrollSupport clickEventForward swipeDistance={30} renderOnlyPageLengthChange
           onInit={event => ready(event.object as FlipEngine)}

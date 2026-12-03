@@ -6,7 +6,7 @@ Between Worlds is a local-first dream journal. The clothbound cover opens into a
 
 Open the cover to see the title page and table of contents. Drag a paper corner to turn the page, use Previous and Next, or select an entry from the index. The browser shows two pages when there is room and a single page on narrower screens. Plain view uses ordinary page navigation and is selected automatically when the device requests reduced motion.
 
-Write directly in **The dream**, or expand **Optional fields and headings** to add a label, time of day, scenes, observations, analysis, or a reflection. The reader skips blank sections and renders Markdown headings, emphasis, and simple lists. Attached images appear on their own pages.
+Write directly in **The dream**, or expand **Optional fields and headings** to add a label, time of day, scenes, observations, analysis, or a reflection. The reader flows long text across pages at the current book size, skips blank sections, and renders Markdown headings, emphasis, and simple lists. Attached images sit beneath the entry when there is room and move to a photo page when there is less space.
 
 ## Run it
 
@@ -25,4 +25,4 @@ To enable Neon storage, run [the journal migration](db/001_journal.sql) on the d
 
 The online journal uses an HTTP-only browser cookie to isolate entries and images. Keep the same browser profile and site address to find your notebook. Clearing that cookie or using a different browser opens a separate notebook. There is no account-based recovery or cross-device synchronisation. Voice recordings, preferences and drafts stay on the device. Previously saved local dreams remain visible and move online when you edit and save them.
 
-Each entry can hold up to three images. The editor stores image drafts in IndexedDB and resizes still photos to fit the 1 MB per-image upload limit. GIFs must already fit that limit.
+Each entry can hold up to three images. Choose image files, paste a copied image into the editor, or use **Paste image** when your browser allows clipboard access. The editor stores image drafts in IndexedDB and resizes still photos to fit the 1 MB per-image upload limit. GIFs must already fit that limit.

@@ -27,6 +27,28 @@ export function removeDraftImage(id: string) {
   return imageStore("readwrite", store => store.delete(id));
 }
 
+export function pastedImages(transfer: DataTransfer) {
+  const files = Array.from(transfer.files).filter(file => file.type.startsWith("image/"));
+  if (files.length) return files;
+  return Array.from(transfer.items).flatMap(item => {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) return [];
+    const file = item.getAsFile();
+    return file ? [file] : [];
+  });
+}
+
+export async function readClipboardImages() {
+  const items = await navigator.clipboard.read();
+  const files: File[] = [];
+  for (const item of items) {
+    const type = item.types.find(value => value.startsWith("image/"));
+    if (!type) continue;
+    const blob = await item.getType(type);
+    files.push(new File([blob], "Pasted image." + type.split("/")[1], { type }));
+  }
+  return files;
+}
+
 async function prepareImage(file: File) {
   if (file.size > 32 * IMAGE_BYTES) throw new Error("Choose an image under 32 MB.");
   if (file.type === "image/gif") {
@@ -98,27 +120,31 @@ export function EntryImage({ entryId, image, index, preview, eager }: { entryId:
   return <img src={src} alt={preview ? "" : image.description || `Dream image ${index + 1}`} loading={preview || eager ? "eager" : "lazy"} decoding="async" onError={() => setFailed(true)}/>;
 }
 
-export function ImageEditor({ entryId, images, busy, onSelect, onChange }: {
+export function ImageEditor({ entryId, images, busy, onSelect, onPasteImages, onChange }: {
   entryId: string;
   images: JournalImage[];
   busy: boolean;
   onSelect: (files: File[]) => void;
+  onPasteImages?: () => void;
   onChange: (images: JournalImage[]) => void;
 }) {
   return <fieldset className="image-editor" tabIndex={-1}>
     <legend>Images <span>(optional)</span></legend>
-    <p id="image-limit">Add up to {IMAGE_LIMIT} images. Photos are resized when needed.</p>
+    <p id="image-limit">Add up to {IMAGE_LIMIT} images. You can also copy an image and paste it into this editor.</p>
     {!!images.length && <div className="image-edit-list">{images.map((image, index) => <div className="image-edit-row" key={image.id}>
       <EntryImage entryId={entryId} image={image} index={index} preview/>
       <label>Image {index + 1} description<input value={image.description} maxLength={200} placeholder="Describe the image" disabled={busy} onChange={event => onChange(images.map(item => item.id === image.id ? { ...item, description: event.target.value } : item))}/></label>
       <button type="button" className="text-button remove-image" aria-label={`Remove image ${index + 1}`} disabled={busy} onClick={() => onChange(images.filter(item => item.id !== image.id))}><Icon name="close" size={18}/></button>
     </div>)}</div>}
-    {images.length < IMAGE_LIMIT && <label className="button image-picker"><Icon name="upload" size={17}/><span>{busy ? "Preparing images…" : "Add images"}</span>
-      <input aria-label="Add images" aria-describedby="image-limit" type="file" accept="image/*" multiple disabled={busy} onChange={event => {
-        const files = Array.from(event.target.files ?? []);
-        event.target.value = "";
-        if (files.length) onSelect(files);
-      }}/>
-    </label>}
+    {images.length < IMAGE_LIMIT && <div className="image-editor-actions">
+      <label className="button image-picker"><Icon name="upload" size={17}/><span>{busy ? "Preparing images…" : "Add images"}</span>
+        <input aria-label="Add images" aria-describedby="image-limit" type="file" accept="image/*" multiple disabled={busy} onChange={event => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          if (files.length) onSelect(files);
+        }}/>
+      </label>
+      {onPasteImages && <button type="button" className="button image-paste" disabled={busy} onClick={onPasteImages}>Paste image</button>}
+    </div>}
   </fieldset>;
 }

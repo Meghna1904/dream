@@ -58,21 +58,6 @@ export function sortEntries(entries: Entry[]) {
   return [...entries].sort((a, b) => b.date.localeCompare(a.date));
 }
 
-export function readingPages(text: string, size = 1800) {
-  const pages: string[] = [];
-  let start = 0;
-  while (text.length - start > size) {
-    const limit = start + size;
-    const paragraph = text.lastIndexOf("\n\n", limit);
-    const word = text.lastIndexOf(" ", limit);
-    const end = paragraph > start + size / 2 ? paragraph + 2 : word > start ? word + 1 : limit;
-    pages.push(text.slice(start, end));
-    start = end;
-  }
-  pages.push(text.slice(start));
-  return pages;
-}
-
 export function paperInk(paper: string, ink: string) {
   function luminance(hex: string) {
     const linear = [1, 3, 5].map(index => {

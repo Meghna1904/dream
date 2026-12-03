@@ -142,8 +142,6 @@ input::placeholder, textarea::placeholder { color: currentColor; opacity: .63; }
 .paper::before { content: ""; position: absolute; z-index: -1; pointer-events: none; inset: 0; background: var(--grain) 0 0 / 148px; opacity: .05; mix-blend-mode: multiply; }
 .hand { font: 500 25px/1.1 var(--font-hand); }
 .entry-prose { font: 400 var(--reading-size)/1.78 var(--font-read); white-space: pre-wrap; overflow-wrap: anywhere; }
-.entry-motifs, .entry-actions { border-top: 1px solid color-mix(in srgb, var(--ink) 24%, transparent); margin-top: 24px; padding-top: 12px; font-size: 14px; overflow-wrap: anywhere; }
-.entry-actions { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 .paper .text-button { color: var(--ink); }
 .paper :focus-visible { outline-color: var(--ink); }
 .paper-bookmark { position: absolute; right: 20px; top: 0; display: grid; place-items: start center; width: 44px; min-height: 48px; padding: 8px 0 0; border: 0; background: transparent; color: var(--ribbon); }
@@ -189,6 +187,9 @@ audio { max-width: 100%; }
 .image-edit-row input { min-width: 0; }
 .image-edit-row .remove-image { width: 44px; }
 .editor .image-picker { display: inline-flex; position: relative; align-items: center; gap: 8px; border-color: color-mix(in srgb, var(--ink) 34%, transparent); cursor: pointer; }
+.image-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.editor .image-paste { border-color: color-mix(in srgb, var(--ink) 34%, transparent); }
+.editor .image-paste:hover:not(:disabled) { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .image-picker input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
 .image-picker:focus-within { outline: 2px solid var(--ink); outline-offset: 4px; }
 .image-picker:has(input:disabled) { cursor: progress; opacity: .65; }
