@@ -1,3 +1,5 @@
+import type { JournalImage } from "./entry-data";
+
 export type Entry = {
   id: string;
   date: string;
@@ -7,6 +9,8 @@ export type Entry = {
   favourite: boolean;
   fragment?: boolean;
   recorded?: string[];
+  images?: JournalImage[];
+  revision?: number;
 };
 
 export const themes = {
@@ -34,12 +38,6 @@ export type Preferences = {
 export const defaults: Preferences = {
   theme: "midnight", coverTitle: "Between Worlds", cover: "", paper: "", owner: "", volume: "I", textSize: 18, flat: false, engravings: true,
 };
-
-export const examples: Entry[] = [
-  { id: "example-train", date: "2025-10-24", title: "The last train to somewhere", body: "The station was built into the side of a mountain, but the tracks ran straight into the sea. I waited under a clock with no hands. Someone had left a letter on the bench beside me, addressed in my own handwriting.\n\nWhen the train came it was lit from within, warm as a room I used to know. I stepped on before I could read the letter. Out the window, the mountains gave way to a sky full of water.", themes: ["Thresholds", "Water", "Longing"], favourite: false },
-  { id: "example-garden", date: "2025-10-21", title: "A garden beneath the tide", body: "Below the tide there was a garden. I could breathe beside the roses and see thin fish slip between the stems. At the end of the path stood a door, its frame bright with salt. I turned the handle and heard rain on the other side.", themes: ["Water", "Thresholds", "Wonder"], favourite: false },
-  { id: "example-house", date: "2025-10-18", title: "The house with borrowed rooms", body: "My childhood home had borrowed rooms from every place I had lived. The stairwell smelled of oranges. I followed the sound of the kettle through a doorway, and found myself knocking on my own front door.", themes: ["Thresholds", "Home", "Longing"], favourite: false },
-];
 
 export function localDate() {
   const date = new Date();

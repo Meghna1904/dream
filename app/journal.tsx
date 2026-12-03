@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { defaults, examples, localDate, paperInk, printDate, readingPages, sortEntries, themes, titleOf, type Entry, type Preferences, type Theme } from "./model";
+import { defaults, localDate, paperInk, printDate, readingPages, sortEntries, themes, titleOf, type Entry, type Preferences, type Theme } from "./model";
 import { Engraving, Icon, Spark, type IconName } from "./ornaments";
 import { Archive, Connections } from "./views";
 import { AudioNote, Recorder } from "./recorder";
 import { IndexRow, ScreenTitle } from "./primitives";
+import { IMAGE_LIMIT, type JournalImage } from "./entry-data";
+import { addDraftImages, EntryImage, ImageEditor, removeDraftImage } from "./journal-images";
+import { getStored, useJournalStorage, writeStored } from "./journal-storage";
 
 const navigation: { name: string; icon: IconName }[] = [
   { name: "Journal", icon: "book" }, { name: "Archive", icon: "archive" }, { name: "Record", icon: "mic" },
@@ -13,22 +16,13 @@ const navigation: { name: string; icon: IconName }[] = [
 ];
 const monthDate = { month: "long", day: "numeric", year: "numeric" } as const;
 
-function getStored<T,>(key: string, fallback: T): T {
-  try { return JSON.parse(localStorage.getItem("between-worlds-" + key) ?? "null") ?? fallback; }
-  catch { return fallback; }
-}
-
-function writeStored(key: string, value: unknown) {
-  localStorage.setItem("between-worlds-" + key, JSON.stringify(value));
-}
-
 function blankEntry(fragment = false): Entry {
   return { id: crypto.randomUUID(), date: localDate(), title: "", body: "", themes: [], favourite: false, fragment };
 }
 
 export default function Journal() {
   const [section, setSection] = useState("Journal");
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const { mode, entries, reload, saveEntry, bookmark } = useJournalStorage();
   const [prefs, setPrefs] = useState(defaults);
   const [draft, setDraft] = useState<Entry>();
   const [resume, setResume] = useState<Entry>();
@@ -36,8 +30,13 @@ export default function Journal() {
   const [part, setPart] = useState(0);
   const [showContents, setShowContents] = useState(false);
   const [storageError, setStorageError] = useState("");
-  const [showSamples, setShowSamples] = useState(true);
-  const [started, setStarted] = useState("2025-10-18");
+  const [started, setStarted] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [preparingImages, setPreparingImages] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const activeDraft = useRef<Entry | undefined>(undefined);
+  const working = useRef(false);
+  const importingImages = useRef(false);
   const [captureTarget, setCaptureTarget] = useState<Entry>();
   const [dim, setDim] = useState(false);
   const touch = useRef<{ x: number; y: number } | undefined>(undefined);
@@ -45,10 +44,8 @@ export default function Journal() {
   const focusNext = useRef(false);
 
   useEffect(() => {
-    setEntries(getStored("entries", []));
     setPrefs({ ...defaults, ...getStored<Partial<Preferences>>("preferences", {}) });
     setResume(getStored<Entry | undefined>("draft", undefined));
-    setShowSamples(getStored("samples", true));
     const date = getStored("started", localDate());
     setStarted(date);
     try { writeStored("started", date); } catch { setStorageError("Device storage is unavailable."); }
@@ -57,6 +54,7 @@ export default function Journal() {
       setSection(name ?? "Journal");
       setPage(undefined);
       setPart(0);
+      activeDraft.current = undefined;
       setDraft(undefined);
       setShowContents(false);
     }
@@ -95,6 +93,7 @@ export default function Journal() {
     setSection(name);
     setPage(undefined);
     setPart(0);
+    activeDraft.current = undefined;
     setDraft(undefined);
     setShowContents(false);
     const destination = hash ?? "#" + name.toLowerCase();
@@ -107,18 +106,6 @@ export default function Journal() {
     setPart(part);
   }
 
-  function saveEntries(next: Entry[]) {
-    try {
-      writeStored("entries", next);
-      setEntries(next);
-      setStorageError("");
-      return true;
-    } catch {
-      setStorageError("Your browser could not save this change. Free some device storage and try again.");
-      return false;
-    }
-  }
-
   function savePreferences(next: Preferences) {
     setPrefs(next);
     try { writeStored("preferences", next); setStorageError(""); }
@@ -126,6 +113,7 @@ export default function Journal() {
   }
 
   function changeDraft(next: Entry) {
+    activeDraft.current = next;
     setDraft(next);
     setResume(next);
     try { writeStored("draft", next); setStorageError(""); }
@@ -134,21 +122,79 @@ export default function Journal() {
 
   function startWriting(entry = blankEntry()) {
     navigate("Record");
+    setImageError("");
+    activeDraft.current = entry;
     setDraft(entry);
   }
 
-  function saveDraft(event: FormEvent) {
+  async function saveDraft(event: FormEvent) {
     event.preventDefault();
-    if (!draft || (!draft.body.trim() && !draft.recorded?.length)) return;
+    if (!draft || working.current || importingImages.current || (!draft.body.trim() && !draft.recorded?.length && !draft.images?.length)) return;
     const clean = { ...draft, title: draft.title.trim(), body: draft.body.trim() };
-    if (!saveEntries([clean, ...entries.filter(entry => entry.id !== clean.id)])) return;
-    try { localStorage.removeItem("between-worlds-draft"); } catch { /* entry is already saved */ }
-    setResume(undefined);
-    openEntry(clean.id);
+    working.current = true;
+    setSaving(true);
+    setStorageError("");
+    try {
+      await saveEntry(clean);
+      if (getStored<Entry | undefined>("draft", undefined)?.id === clean.id) {
+        try { localStorage.removeItem("between-worlds-draft"); } catch { /* entry is already saved */ }
+      }
+      setResume(previous => previous?.id === clean.id ? undefined : previous);
+      if (activeDraft.current?.id === clean.id) openEntry(clean.id);
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : "The entry could not be saved.");
+    } finally {
+      working.current = false;
+      setSaving(false);
+    }
   }
 
-  const displayingSamples = !entries.length && showSamples;
-  const visible = sortEntries(displayingSamples ? examples : entries);
+  async function selectImages(files: File[]) {
+    const selected = activeDraft.current;
+    if (!selected || importingImages.current || working.current) return;
+    importingImages.current = true;
+    setPreparingImages(true);
+    setImageError("");
+    try {
+      const available = IMAGE_LIMIT - (selected.images?.length ?? 0);
+      const { images, errors } = await addDraftImages(files.slice(0, available));
+      const currentDraft = activeDraft.current;
+      if (currentDraft?.id !== selected.id) {
+        for (const image of images) void removeDraftImage(image.id).catch(() => {});
+        return;
+      }
+      if (images.length) changeDraft({ ...currentDraft, images: [...(currentDraft.images ?? []), ...images] });
+      if (files.length > available) errors.push(`An entry can hold up to ${IMAGE_LIMIT} images.`);
+      setImageError(errors.join(" "));
+    } finally {
+      importingImages.current = false;
+      setPreparingImages(false);
+    }
+  }
+
+  function changeImages(images: JournalImage[]) {
+    const draft = activeDraft.current;
+    if (!draft) return;
+    const original = entries.find(entry => entry.id === draft.id);
+    for (const image of draft.images ?? []) {
+      if (!image.remote && !images.some(item => item.id === image.id) && !original?.images?.some(item => item.id === image.id)) {
+        void removeDraftImage(image.id).catch(() => {});
+      }
+    }
+    changeDraft({ ...draft, images });
+  }
+
+  async function toggleBookmark(entry: Entry) {
+    if (working.current) return;
+    working.current = true;
+    setSaving(true);
+    setStorageError("");
+    try { await bookmark(entry); }
+    catch (error) { setStorageError(error instanceof Error ? error.message : "The bookmark could not be saved."); }
+    finally { working.current = false; setSaving(false); }
+  }
+
+  const visible = sortEntries(entries);
   const leaves = section === "Journal" && page ? visible.flatMap(entry => readingPages(entry.body).map((text, part) => ({ entry, text, part }))) : [];
   const currentIndex = leaves.findIndex(leaf => leaf.entry.id === page && leaf.part === part);
   const currentLeaf = leaves[currentIndex];
@@ -182,6 +228,7 @@ export default function Journal() {
     </header>
     <main ref={main} id="main" tabIndex={-1} className={section === "Journal" && !current ? "main home" : "main"}>
       {storageError && <p className="notice" role="alert">{storageError}</p>}
+      {mode === "unavailable" && <div className="notice" role="status">The online journal is unavailable. <button className="text-button accent" onClick={() => { setStorageError(""); void reload(); }}>Retry connection</button></div>}
       {section === "Journal" && !current && <>
         <section className="hero" aria-labelledby="home-title">
           <div className="hero-copy">
@@ -205,7 +252,7 @@ export default function Journal() {
                   <span className="cover-rule"><Spark size={11}/></span>
                   <span className="cover-volume">Volume {prefs.volume || "I"}</span>
                   {prefs.owner && <span className="cover-owner">{prefs.owner}</span>}
-                  <span className="cover-start">Since {printDate(displayingSamples ? "2025-10-18" : started, { month: "long", year: "numeric" })}</span>
+                  {started && <span className="cover-start">Since {printDate(started, { month: "long", year: "numeric" })}</span>}
                 </span>
               </span>
             </button>
@@ -214,8 +261,8 @@ export default function Journal() {
         </section>
         <div className="dividing-rule" aria-hidden="true"><Spark size={13}/></div>
         <section className="recent" aria-labelledby="recent-title">
-          <div className="section-heading"><div><h2 id="recent-title">Recent entries</h2>{displayingSamples && <span className="sample-label">Sample entries</span>}</div><button className="text-button accent" onClick={() => navigate("Archive")}>View archive <Icon name="arrow" size={17}/></button></div>
-          {mostRecent.length ? mostRecent.map(entry => <IndexRow key={entry.id} entry={entry} onOpen={() => openEntry(entry.id)}/>) : <p className="empty">Your first dream will appear here.</p>}
+          <div className="section-heading"><h2 id="recent-title">Recent entries</h2><button className="text-button accent" onClick={() => navigate("Archive")}>View archive <Icon name="arrow" size={17}/></button></div>
+          {mostRecent.length ? mostRecent.map(entry => <IndexRow key={entry.id} entry={entry} onOpen={() => openEntry(entry.id)}/>) : <p className="empty">{mode === "loading" ? "Opening your journal…" : "Your first dream will appear here."}</p>}
         </section>
       </>}
       {section === "Journal" && current && <>
@@ -235,19 +282,19 @@ export default function Journal() {
             <div className="verso"><Spark size={23}/><span className="hand">{printDate(current.date, monthDate)}</span>{prefs.engravings && <Engraving/>}<span>Volume {prefs.volume || "I"}</span></div>
           </aside>}
           <article key={current.id + ":" + part} className="paper leaf-right">
-            {!displayingSamples && <button className={`paper-bookmark ${current.favourite ? "marked" : ""}`} aria-label="Bookmark dream" aria-pressed={current.favourite} onClick={() => saveEntries(entries.map(entry => entry.id === current.id ? { ...entry, favourite: !entry.favourite } : entry))}><Icon name="bookmark"/></button>}
-            {displayingSamples && <span className="sample-label">Sample entry</span>}
+            <button className={`paper-bookmark ${current.favourite ? "marked" : ""}`} aria-label="Bookmark dream" aria-pressed={current.favourite} disabled={saving} onClick={() => void toggleBookmark(current)}><Icon name="bookmark"/></button>
             <p className="hand">{printDate(current.date, monthDate)}</p>
             <h1 tabIndex={-1}>{titleOf(current)}</h1>
             <div className="entry-prose">{currentLeaf.text.trim()}</div>
+            {part === 0 && !!current.images?.length && <div className="entry-images">{current.images.map((image, index) => <figure key={image.id}><EntryImage entryId={current.id} image={image} index={index}/></figure>)}</div>}
             {part === 0 && !!current.recorded?.length && <div className="audio-notes">{current.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
             {part === 0 && !!current.themes.length && <p className="entry-motifs">{current.themes.join(" / ")}</p>}
-            {!displayingSamples && <div className="entry-actions"><button className="text-button" onClick={() => startWriting(current)}><Icon name="pen" size={16}/> Edit entry</button><button className="text-button" onClick={() => { setCaptureTarget(current); navigate("Record"); }}><Icon name="mic" size={16}/> Add voice note</button></div>}
+            <div className="entry-actions"><button className="text-button" onClick={() => startWriting(current)}><Icon name="pen" size={16}/> Edit entry</button><button className="text-button" onClick={() => { setCaptureTarget(current); navigate("Record"); }}><Icon name="mic" size={16}/> Add voice note</button></div>
           </article>
         </div>
         <div className="page-controls"><button className="text-button" disabled={currentIndex <= 0} onClick={() => turn(-1)}><Icon name="left"/> Previous</button><span aria-live="polite">Page {currentIndex + 1} of {leaves.length}</span><button className="text-button" disabled={currentIndex >= leaves.length - 1} onClick={() => turn(1)}>Next <Icon name="right"/></button></div>
       </>}
-      {section === "Archive" && <Archive entries={visible} sample={displayingSamples} onOpen={openEntry} onWrite={() => startWriting()}/>}
+      {section === "Archive" && <Archive entries={visible} loading={mode === "loading"} onOpen={openEntry} onWrite={() => startWriting()}/>}
       <div hidden={section !== "Record" || !!draft}>
         <Recorder dim={dim} setDim={setDim} onWrite={fragment => startWriting(blankEntry(fragment))} draftAvailable={!!resume} onResume={() => resume && startWriting(resume)} onRecorded={audioId => {
           const target = captureTarget ?? blankEntry();
@@ -261,25 +308,24 @@ export default function Journal() {
         <button className="text-button" onClick={() => navigate("Record")}><Icon name="left"/> Back to capture</button>
         <form className="paper editor" onSubmit={saveDraft}>
           <h1 tabIndex={-1}>{draft.fragment ? "A dream fragment" : "Write your dream"}</h1>
-          <label>Title <span>(optional)</span><input value={draft.title} onChange={event => changeDraft({ ...draft, title: event.target.value })} placeholder="Untitled dream"/></label>
-          <label>Date <span>(optional)</span><input type="date" value={draft.date} onChange={event => changeDraft({ ...draft, date: event.target.value })}/></label>
-          <label>Dream<textarea rows={10} value={draft.body} onChange={event => changeDraft({ ...draft, body: event.target.value })} placeholder="What do you remember?" required={!draft.recorded?.length}/></label>
+          <label>Title <span>(optional)</span><input maxLength={200} disabled={saving} value={draft.title} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), title: event.target.value })} placeholder="Untitled dream"/></label>
+          <label>Date <span>(optional)</span><input type="date" disabled={saving} value={draft.date} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), date: event.target.value })}/></label>
+          <label>Dream<textarea rows={10} disabled={saving} value={draft.body} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), body: event.target.value })} placeholder="What do you remember?" required={!draft.recorded?.length && !draft.images?.length}/></label>
           {!!draft.recorded?.length && <div className="audio-notes">{draft.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
-          <label>Themes <span>(comma-separated)</span><input defaultValue={draft.themes.join(", ")} onChange={event => changeDraft({ ...draft, themes: event.target.value.split(",").map(theme => theme.trim()).filter(Boolean) })} placeholder="Water, thresholds, home"/></label>
-          <button className="button primary" type="submit">Save entry <Icon name="arrow" size={18}/></button>
+          <ImageEditor entryId={draft.id} images={draft.images ?? []} busy={saving || preparingImages} onSelect={files => void selectImages(files)} onChange={changeImages}/>
+          {imageError && <p className="image-error" role="alert">{imageError}</p>}
+          <label>Themes <span>(comma-separated)</span><input disabled={saving} defaultValue={draft.themes.join(", ")} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), themes: event.target.value.split(",").map(theme => theme.trim()).filter(Boolean) })} placeholder="Water, thresholds, home"/></label>
+          <button className="button primary" type="submit" disabled={saving || preparingImages || mode === "loading" || mode === "unavailable"}>{saving ? "Saving entry…" : "Save entry"} <Icon name="arrow" size={18}/></button>
         </form>
       </section>}
-      {section === "Patterns" && <Connections entries={visible} sample={displayingSamples} onOpen={openEntry}/>}
-      {section === "Settings" && <Settings prefs={prefs} onChange={savePreferences} samples={showSamples} onSamples={value => {
-        setShowSamples(value);
-        try { writeStored("samples", value); } catch { setStorageError("Your settings could not be saved on this device."); }
-      }}/>}
+      {section === "Patterns" && <Connections entries={visible} loading={mode === "loading"} onOpen={openEntry}/>}
+      {section === "Settings" && <Settings prefs={prefs} onChange={savePreferences} mode={mode}/>}
     </main>
     <footer className="footer"><Icon name="moon" size={16}/> <span>Between Worlds</span></footer>
   </div>;
 }
 
-function Settings({ prefs, onChange, samples, onSamples }: { prefs: Preferences; onChange: (prefs: Preferences) => void; samples: boolean; onSamples: (value: boolean) => void }) {
+function Settings({ prefs, onChange, mode }: { prefs: Preferences; onChange: (prefs: Preferences) => void; mode: ReturnType<typeof useJournalStorage>["mode"] }) {
   const selected = themes[prefs.theme];
   return <section className="secondary settings">
     <ScreenTitle title="Make it yours">Choose how your journal looks and reads.</ScreenTitle>
@@ -301,8 +347,7 @@ function Settings({ prefs, onChange, samples, onSamples }: { prefs: Preferences;
     <div className="checks">
       <label><input type="checkbox" checked={prefs.flat} onChange={e => onChange({ ...prefs, flat: e.target.checked })}/> Use plain reading layout</label>
       <label><input type="checkbox" checked={prefs.engravings} onChange={e => onChange({ ...prefs, engravings: e.target.checked })}/> Show celestial engravings</label>
-      <label><input type="checkbox" checked={samples} onChange={e => onSamples(e.target.checked)}/> Show sample entries when the journal is empty</label>
     </div>
-    <p className="privacy-note">Dreams and recordings are stored in this browser on this device.</p>
+    <p className="privacy-note">{mode === "neon" ? "Saved dreams and images are stored online and linked to this browser. Keep your journal cookie to access them. Voice notes and drafts stay on this device." : mode === "local" ? "Dreams, images, and recordings are stored in this browser on this device." : "Drafts and voice notes stay on this device."}</p>
   </section>;
 }
