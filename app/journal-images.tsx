@@ -73,7 +73,7 @@ export async function addDraftImages(files: File[]) {
   return { images, errors };
 }
 
-export function EntryImage({ entryId, image, index, preview }: { entryId: string; image: JournalImage; index: number; preview?: boolean }) {
+export function EntryImage({ entryId, image, index, preview, eager }: { entryId: string; image: JournalImage; index: number; preview?: boolean; eager?: boolean }) {
   const [localSource, setLocalSource] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -95,7 +95,7 @@ export function EntryImage({ entryId, image, index, preview }: { entryId: string
   const src = image.remote ? `/api/journal/image/${entryId}/${image.id}` : localSource;
   if (!src) return <span className="image-unavailable">Loading image…</span>;
   // The browser must request private images directly with its session cookie.
-  return <img src={src} alt={preview ? "" : image.description || `Dream image ${index + 1}`} loading={preview ? "eager" : "lazy"} decoding="async" onError={() => setFailed(true)}/>;
+  return <img src={src} alt={preview ? "" : image.description || `Dream image ${index + 1}`} loading={preview || eager ? "eager" : "lazy"} decoding="async" onError={() => setFailed(true)}/>;
 }
 
 export function ImageEditor({ entryId, images, busy, onSelect, onChange }: {
@@ -105,7 +105,7 @@ export function ImageEditor({ entryId, images, busy, onSelect, onChange }: {
   onSelect: (files: File[]) => void;
   onChange: (images: JournalImage[]) => void;
 }) {
-  return <fieldset className="image-editor">
+  return <fieldset className="image-editor" tabIndex={-1}>
     <legend>Images <span>(optional)</span></legend>
     <p id="image-limit">Add up to {IMAGE_LIMIT} images. Photos are resized when needed.</p>
     {!!images.length && <div className="image-edit-list">{images.map((image, index) => <div className="image-edit-row" key={image.id}>

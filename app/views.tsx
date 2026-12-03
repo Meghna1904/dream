@@ -16,7 +16,9 @@ export function Archive({ entries, loading, onOpen, onWrite }: EntryView & { onW
   const [day, setDay] = useState("");
   const themes = [...new Set(entries.flatMap(entry => entry.themes))].sort();
   const results = entries.filter(entry =>
-    [entry.title, entry.body, ...entry.themes].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) &&
+    [entry.title, entry.body, ...entry.themes, entry.details?.label, entry.details?.time, entry.details?.analysis, entry.details?.reflection,
+      ...(entry.details?.scenes ?? []).flatMap(scene => [scene.heading, scene.body]), ...Object.values(entry.details?.observations ?? {}),
+    ].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) &&
     (!theme || entry.themes.includes(theme)) && (filter !== "favourites" || entry.favourite) &&
     (filter !== "fragments" || entry.fragment) && (!calendar || (day ? entry.date === day : entry.date.startsWith(month))));
   const index = new Map<string, Entry[]>();

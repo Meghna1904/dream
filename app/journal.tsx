@@ -1,21 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { defaults, localDate, paperInk, printDate, readingPages, sortEntries, themes, titleOf, type Entry, type Preferences, type Theme } from "./model";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { defaults, localDate, paperInk, printDate, sortEntries, themes, type Entry, type Preferences, type Theme } from "./model";
 import { Engraving, Icon, Spark, type IconName } from "./ornaments";
 import { Archive, Connections } from "./views";
 import { AudioNote, Recorder } from "./recorder";
 import { IndexRow, ScreenTitle } from "./primitives";
 import { IMAGE_LIMIT, type JournalImage } from "./entry-data";
-import { addDraftImages, EntryImage, ImageEditor, removeDraftImage } from "./journal-images";
+import { addDraftImages, ImageEditor, removeDraftImage } from "./journal-images";
 import { getStored, useJournalStorage, writeStored } from "./journal-storage";
+import { BookReader } from "./book-reader";
+import { DreamOutline } from "./dream-outline";
+import { hasDetails } from "./dream-details";
 
 const navigation: { name: string; icon: IconName }[] = [
   { name: "Journal", icon: "book" }, { name: "Archive", icon: "archive" }, { name: "Record", icon: "mic" },
   { name: "Patterns", icon: "stars" }, { name: "Settings", icon: "settings" },
 ];
-const monthDate = { month: "long", day: "numeric", year: "numeric" } as const;
-
 function blankEntry(fragment = false): Entry {
   return { id: crypto.randomUUID(), date: localDate(), title: "", body: "", themes: [], favourite: false, fragment };
 }
@@ -27,8 +28,7 @@ export default function Journal() {
   const [draft, setDraft] = useState<Entry>();
   const [resume, setResume] = useState<Entry>();
   const [page, setPage] = useState<string>();
-  const [part, setPart] = useState(0);
-  const [showContents, setShowContents] = useState(false);
+  const [opened, setOpened] = useState(false);
   const [storageError, setStorageError] = useState("");
   const [started, setStarted] = useState("");
   const [saving, setSaving] = useState(false);
@@ -39,9 +39,9 @@ export default function Journal() {
   const importingImages = useRef(false);
   const [captureTarget, setCaptureTarget] = useState<Entry>();
   const [dim, setDim] = useState(false);
-  const touch = useRef<{ x: number; y: number } | undefined>(undefined);
   const main = useRef<HTMLElement>(null);
   const focusNext = useRef(false);
+  const focusImages = useRef(false);
 
   useEffect(() => {
     setPrefs({ ...defaults, ...getStored<Partial<Preferences>>("preferences", {}) });
@@ -53,10 +53,8 @@ export default function Journal() {
       const name = navigation.find(item => "#" + item.name.toLowerCase() === location.hash)?.name;
       setSection(name ?? "Journal");
       setPage(undefined);
-      setPart(0);
       activeDraft.current = undefined;
       setDraft(undefined);
-      setShowContents(false);
     }
     onHash();
     window.addEventListener("hashchange", onHash);
@@ -79,9 +77,15 @@ export default function Journal() {
 
   useEffect(() => {
     if (!focusNext.current) return;
-    main.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    if (focusImages.current) {
+      const picker = main.current?.querySelector<HTMLElement>(".image-editor input[type=file]") ?? main.current?.querySelector<HTMLElement>(".image-editor");
+      picker?.focus();
+      focusImages.current = false;
+    } else {
+      main.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    }
     focusNext.current = false;
-  }, [section, page, part, draft?.id]);
+  }, [section, page, draft?.id]);
 
   function returnToTop() {
     focusNext.current = true;
@@ -92,18 +96,17 @@ export default function Journal() {
     returnToTop();
     setSection(name);
     setPage(undefined);
-    setPart(0);
     activeDraft.current = undefined;
     setDraft(undefined);
-    setShowContents(false);
     const destination = hash ?? "#" + name.toLowerCase();
     if (location.hash !== destination) history.pushState(null, "", destination);
   }
 
-  function openEntry(id: string, part = 0) {
+  function openEntry(id: string) {
     navigate("Journal");
+    focusNext.current = false;
+    setOpened(true);
     setPage(id);
-    setPart(part);
   }
 
   function savePreferences(next: Preferences) {
@@ -129,7 +132,10 @@ export default function Journal() {
 
   async function saveDraft(event: FormEvent) {
     event.preventDefault();
-    if (!draft || working.current || importingImages.current || (!draft.body.trim() && !draft.recorded?.length && !draft.images?.length)) return;
+    if (!draft || working.current || importingImages.current || (!draft.body.trim() && !draft.recorded?.length && !draft.images?.length && !hasDetails(draft.details))) {
+      if (draft && !working.current && !importingImages.current) setStorageError("Add some writing, notes, audio, or an image before saving.");
+      return;
+    }
     const clean = { ...draft, title: draft.title.trim(), body: draft.body.trim() };
     working.current = true;
     setSaving(true);
@@ -194,11 +200,8 @@ export default function Journal() {
     finally { working.current = false; setSaving(false); }
   }
 
-  const visible = sortEntries(entries);
-  const leaves = section === "Journal" && page ? visible.flatMap(entry => readingPages(entry.body).map((text, part) => ({ entry, text, part }))) : [];
-  const currentIndex = leaves.findIndex(leaf => leaf.entry.id === page && leaf.part === part);
-  const currentLeaf = leaves[currentIndex];
-  const current = currentLeaf?.entry;
+  const visible = useMemo(() => sortEntries(entries), [entries]);
+  const bookOpen = section === "Journal" && !!page;
   const mostRecent = visible.slice(0, 3);
   const colour = themes[prefs.theme].colours;
   const styles = {
@@ -206,11 +209,6 @@ export default function Journal() {
     "--paper": prefs.paper || colour[4], "--ink": prefs.paper ? paperInk(prefs.paper, colour[5]) : colour[5], "--cover": prefs.cover || colour[1],
     "--reading-size": prefs.textSize + "px",
   } as CSSProperties;
-
-  function turn(delta: number) {
-    const next = leaves[currentIndex + delta];
-    if (next) openEntry(next.entry.id, next.part);
-  }
 
   return <div className={"app" + (dim && section === "Record" ? " dim" : "")} style={styles}>
     <a className="skip" href="#main" onClick={event => { event.preventDefault(); main.current?.focus(); }}>Skip to content</a>
@@ -226,22 +224,22 @@ export default function Journal() {
         </nav>
       </div>
     </header>
-    <main ref={main} id="main" tabIndex={-1} className={section === "Journal" && !current ? "main home" : "main"}>
+    <main ref={main} id="main" tabIndex={-1} className={section === "Journal" && !bookOpen ? "main home" : "main"}>
       {storageError && <p className="notice" role="alert">{storageError}</p>}
       {mode === "unavailable" && <div className="notice" role="status">The online journal is unavailable. <button className="text-button accent" onClick={() => { setStorageError(""); void reload(); }}>Retry connection</button></div>}
-      {section === "Journal" && !current && <>
+      {section === "Journal" && !bookOpen && <>
         <section className="hero" aria-labelledby="home-title">
           <div className="hero-copy">
             <div className="chapter-mark" aria-hidden="true"><Spark size={19}/><span/></div>
             <h1 id="home-title" tabIndex={-1}>Your dream<br/>{" "}journal.</h1>
             <p>A quiet place for the worlds you visit in sleep.</p>
             <div className="hero-actions">
-              <button className="button primary" onClick={() => visible.length ? openEntry(visible[0].id) : startWriting()}><Icon name="book"/> Open journal</button>
+              <button className="button primary" onClick={() => openEntry("title")}><Icon name="book"/> Open journal</button>
               <button className="button quiet" onClick={() => { setCaptureTarget(undefined); navigate("Record"); }}><Icon name="mic"/> Record a dream</button>
             </div>
           </div>
           <figure className="book-figure">
-            <button className="closed-book" aria-label="Open your dream journal" onClick={() => visible.length ? openEntry(visible[0].id) : startWriting()}>
+            <button className="closed-book" aria-label="Open your dream journal" onClick={() => openEntry("title")}>
               <span className="back-cover"/><span className="page-block"/><span className="ribbon"/>
               <span className="book-cover">
                 <span className="cover-spine"/><span className="cover-border"/>
@@ -256,7 +254,7 @@ export default function Journal() {
                 </span>
               </span>
             </button>
-            <figcaption><span/> <button className="text-button" onClick={() => visible.length ? openEntry(visible[0].id) : startWriting()}>Tap the cover to open</button> <span/></figcaption>
+            <figcaption><span/> <button className="text-button" onClick={() => openEntry("title")}>Tap the cover to open</button> <span/></figcaption>
           </figure>
         </section>
         <div className="dividing-rule" aria-hidden="true"><Spark size={13}/></div>
@@ -265,35 +263,14 @@ export default function Journal() {
           {mostRecent.length ? mostRecent.map(entry => <IndexRow key={entry.id} entry={entry} onOpen={() => openEntry(entry.id)}/>) : <p className="empty">{mode === "loading" ? "Opening your journal…" : "Your first dream will appear here."}</p>}
         </section>
       </>}
-      {section === "Journal" && current && <>
-        <div className="reader-tools">
-          <button className="text-button" onClick={() => navigate("Journal")}><Icon name="left"/> Close journal</button>
-          <button className="text-button" aria-expanded={showContents} onClick={() => setShowContents(!showContents)}><Icon name="list"/> Contents</button>
-        </div>
-        {showContents && <div className="contents">{visible.map(entry => <IndexRow key={entry.id} entry={entry} onOpen={() => openEntry(entry.id)}/>)}</div>}
-        <div className={`book-open ${prefs.flat ? "flat" : ""}`} onTouchStart={event => { touch.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }; }} onTouchEnd={event => {
-          if (!touch.current || prefs.flat) return;
-          const dx = event.changedTouches[0].clientX - touch.current.x;
-          const dy = event.changedTouches[0].clientY - touch.current.y;
-          touch.current = undefined;
-          if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 2 && !window.getSelection()?.toString()) turn(dx < 0 ? 1 : -1);
-        }}>
-          {!prefs.flat && <aside className="paper leaf-left">
-            <div className="verso"><Spark size={23}/><span className="hand">{printDate(current.date, monthDate)}</span>{prefs.engravings && <Engraving/>}<span>Volume {prefs.volume || "I"}</span></div>
-          </aside>}
-          <article key={current.id + ":" + part} className="paper leaf-right">
-            <button className={`paper-bookmark ${current.favourite ? "marked" : ""}`} aria-label="Bookmark dream" aria-pressed={current.favourite} disabled={saving} onClick={() => void toggleBookmark(current)}><Icon name="bookmark"/></button>
-            <p className="hand">{printDate(current.date, monthDate)}</p>
-            <h1 tabIndex={-1}>{titleOf(current)}</h1>
-            <div className="entry-prose">{currentLeaf.text.trim()}</div>
-            {part === 0 && !!current.images?.length && <div className="entry-images">{current.images.map((image, index) => <figure key={image.id}><EntryImage entryId={current.id} image={image} index={index}/></figure>)}</div>}
-            {part === 0 && !!current.recorded?.length && <div className="audio-notes">{current.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
-            {part === 0 && !!current.themes.length && <p className="entry-motifs">{current.themes.join(" / ")}</p>}
-            <div className="entry-actions"><button className="text-button" onClick={() => startWriting(current)}><Icon name="pen" size={16}/> Edit entry</button><button className="text-button" onClick={() => { setCaptureTarget(current); navigate("Record"); }}><Icon name="mic" size={16}/> Add voice note</button></div>
-          </article>
-        </div>
-        <div className="page-controls"><button className="text-button" disabled={currentIndex <= 0} onClick={() => turn(-1)}><Icon name="left"/> Previous</button><span aria-live="polite">Page {currentIndex + 1} of {leaves.length}</span><button className="text-button" disabled={currentIndex >= leaves.length - 1} onClick={() => turn(1)}>Next <Icon name="right"/></button></div>
-      </>}
+      {opened && <BookReader active={bookOpen} target={page} entries={visible} prefs={prefs} saving={saving}
+        onPlain={flat => savePreferences({ ...prefs, flat })}
+        onClose={() => navigate("Journal")}
+        onWrite={() => startWriting()}
+        onEdit={startWriting}
+        onImages={entry => { startWriting(entry); focusImages.current = true; }}
+        onVoice={entry => { setCaptureTarget(entry); navigate("Record"); }}
+        onBookmark={entry => void toggleBookmark(entry)}/>}
       {section === "Archive" && <Archive entries={visible} loading={mode === "loading"} onOpen={openEntry} onWrite={() => startWriting()}/>}
       <div hidden={section !== "Record" || !!draft}>
         <Recorder dim={dim} setDim={setDim} onWrite={fragment => startWriting(blankEntry(fragment))} draftAvailable={!!resume} onResume={() => resume && startWriting(resume)} onRecorded={audioId => {
@@ -310,10 +287,11 @@ export default function Journal() {
           <h1 tabIndex={-1}>{draft.fragment ? "A dream fragment" : "Write your dream"}</h1>
           <label>Title <span>(optional)</span><input maxLength={200} disabled={saving} value={draft.title} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), title: event.target.value })} placeholder="Untitled dream"/></label>
           <label>Date <span>(optional)</span><input type="date" disabled={saving} value={draft.date} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), date: event.target.value })}/></label>
-          <label>Dream<textarea rows={10} disabled={saving} value={draft.body} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), body: event.target.value })} placeholder="What do you remember?" required={!draft.recorded?.length && !draft.images?.length}/></label>
+          <label>The dream<textarea rows={10} disabled={saving} value={draft.body} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), body: event.target.value })} placeholder="What do you remember?"/></label>
           {!!draft.recorded?.length && <div className="audio-notes">{draft.recorded.map(id => <AudioNote key={id} id={id}/>)}</div>}
           <ImageEditor entryId={draft.id} images={draft.images ?? []} busy={saving || preparingImages} onSelect={files => void selectImages(files)} onChange={changeImages}/>
           {imageError && <p className="image-error" role="alert">{imageError}</p>}
+          <DreamOutline details={draft.details} disabled={saving} onChange={details => changeDraft({ ...(activeDraft.current ?? draft), details })}/>
           <label>Themes <span>(comma-separated)</span><input disabled={saving} defaultValue={draft.themes.join(", ")} onChange={event => changeDraft({ ...(activeDraft.current ?? draft), themes: event.target.value.split(",").map(theme => theme.trim()).filter(Boolean) })} placeholder="Water, thresholds, home"/></label>
           <button className="button primary" type="submit" disabled={saving || preparingImages || mode === "loading" || mode === "unavailable"}>{saving ? "Saving entry…" : "Save entry"} <Icon name="arrow" size={18}/></button>
         </form>

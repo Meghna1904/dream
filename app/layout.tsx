@@ -7,6 +7,7 @@ import "@fontsource/dm-sans/latin-600.css";
 import "@fontsource-variable/literata";
 import "@fontsource/caveat/latin-500.css";
 import "./styles.css";
+import "./book.css";
 
 export const metadata: Metadata = {
   title: "Between Worlds — Dream Journal",

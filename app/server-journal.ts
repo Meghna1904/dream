@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { NextRequest, NextResponse } from "next/server";
 import { IMAGE_BYTES, IMAGE_LIMIT, isId } from "./entry-data";
+import { hasDetails, observations, type DreamDetails, type Observation } from "./dream-details";
 import type { Entry } from "./model";
 
 const cookieName = "between-worlds-journal";
@@ -42,6 +43,41 @@ export function readRevision(value: unknown): value is number {
   return Number.isInteger(value) && typeof value === "number" && value >= 0 && value <= 2_147_483_646;
 }
 
+function readDetails(value: unknown): DreamDetails | undefined {
+  if (value === undefined) return {};
+  if (!isRecord(value) || Buffer.byteLength(JSON.stringify(value)) > 80_000) return;
+  const details: DreamDetails = {};
+  for (const key of ["label", "time", "analysis", "reflection"] as const) {
+    const text = value[key];
+    if (text === undefined) continue;
+    if (typeof text !== "string" || (key === "label" || key === "time") && text.length > 120) return;
+    if (text.trim()) details[key] = text.trim();
+  }
+  if (value.scenes !== undefined) {
+    if (!Array.isArray(value.scenes) || value.scenes.length > 30) return;
+    const ids = new Set<string>();
+    const scenes: NonNullable<DreamDetails["scenes"]> = [];
+    for (const scene of value.scenes) {
+      if (!isRecord(scene) || !isId(scene.id) || ids.has(scene.id) || typeof scene.heading !== "string" || scene.heading.length > 160 || typeof scene.body !== "string") return;
+      ids.add(scene.id);
+      if (scene.heading.trim() || scene.body.trim()) scenes.push({ id: scene.id, heading: scene.heading.trim(), body: scene.body.trim() });
+    }
+    if (scenes.length) details.scenes = scenes;
+  }
+  if (value.observations !== undefined) {
+    if (!isRecord(value.observations)) return;
+    const notes: NonNullable<DreamDetails["observations"]> = {};
+    for (const key of Object.keys(observations) as Observation[]) {
+      const text = value.observations[key];
+      if (text === undefined) continue;
+      if (typeof text !== "string") return;
+      if (text.trim()) notes[key] = text.trim();
+    }
+    if (Object.keys(notes).length) details.observations = notes;
+  }
+  return details;
+}
+
 export function readEntry(value: unknown) {
   if (!isRecord(value)) return;
   const { id, date, title, body, themes, favourite, fragment, recorded = [], images = [], revision = 0 } = value;
@@ -56,10 +92,11 @@ export function readEntry(value: unknown) {
     const time = new Date(date + "T00:00:00.000Z");
     if (!Number.isFinite(time.getTime()) || time.toISOString().slice(0, 10) !== date) return;
   }
-  if (!body.trim() && !recorded.length && !images.length) return;
+  const details = readDetails(value.details);
+  if (!details || !body.trim() && !recorded.length && !images.length && !hasDetails(details)) return;
   const metadata = images.map(image => ({ id: image.id as string, description: (image.description as string).trim() }));
   if (new Set(metadata.map(image => image.id)).size !== metadata.length) return;
-  const entry: Entry = { id, date, title, body, themes, favourite, fragment, recorded, images: metadata };
+  const entry: Entry = { id, date, title, body, themes, favourite, fragment, recorded, images: metadata, details: Object.keys(details).length ? details : undefined };
   return { entry, revision };
 }
 

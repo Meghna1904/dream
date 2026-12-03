@@ -1,4 +1,5 @@
 import type { JournalImage } from "./entry-data";
+import type { DreamDetails } from "./dream-details";
 
 export type Entry = {
   id: string;
@@ -10,6 +11,7 @@ export type Entry = {
   fragment?: boolean;
   recorded?: string[];
   images?: JournalImage[];
+  details?: DreamDetails;
   revision?: number;
 };
 

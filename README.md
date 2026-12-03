@@ -2,6 +2,12 @@
 
 Between Worlds is a local-first dream journal. The clothbound cover opens into a paper reader, and the archive offers a searchable index and calendar. Recurring themes are available as a constellation or as a list with links to the source entries.
 
+## Reading and writing
+
+Open the cover to see the title page and table of contents. Drag a paper corner to turn the page, use Previous and Next, or select an entry from the index. The browser shows two pages when there is room and a single page on narrower screens. Plain view uses ordinary page navigation and is selected automatically when the device requests reduced motion.
+
+Write directly in **The dream**, or expand **Optional fields and headings** to add a label, time of day, scenes, observations, analysis, or a reflection. The reader skips blank sections and renders Markdown headings, emphasis, and simple lists. Attached images appear on their own pages.
+
 ## Run it
 
 ```sh
